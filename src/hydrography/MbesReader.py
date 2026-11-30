@@ -1,5 +1,10 @@
 import os
 import sys
+import math
+import calendar
+import argparse
+from datetime import datetime, timezone
+
 import pandas as pd
 import numpy as np
 
@@ -8,13 +13,109 @@ from hydrography.S7kReader import S7kReader
 from hydrography.AllReader import AllReader
 from hydrography.XtfReader import XtfReader
 from hydrography.HsxReader import HsxReader
+from hydrography.SbetReader import SbetReader
 
+from hydrography.Position import Position
 from hydrography.Interpolator import Interpolator, InterpolationError
 from hydrography.Georeferencing import Georeferencing
 
+GPS_EPOCH_UNIX = 315964800	# 1980-01-06T00:00:00Z in Unix seconds
+SECONDS_PER_WEEK = 604800
+
+# GPS-UTC offset in seconds, as (UTC date from which it applies, offset)
+LEAP_SECONDS = [
+	((1981, 7, 1), 1),
+	((1982, 7, 1), 2),
+	((1983, 7, 1), 3),
+	((1985, 7, 1), 4),
+	((1988, 1, 1), 5),
+	((1990, 1, 1), 6),
+	((1991, 1, 1), 7),
+	((1992, 7, 1), 8),
+	((1993, 7, 1), 9),
+	((1994, 7, 1), 10),
+	((1996, 1, 1), 11),
+	((1997, 7, 1), 12),
+	((1999, 1, 1), 13),
+	((2006, 1, 1), 14),
+	((2009, 1, 1), 15),
+	((2012, 7, 1), 16),
+	((2015, 7, 1), 17),
+	((2017, 1, 1), 18),
+]
+
+def _iso(timestamp_us):
+	return datetime.fromtimestamp(timestamp_us / 1e6, timezone.utc).isoformat()
+
 class MbesReader:
 
-	def read(self,filename, offset=None, boresight=np.identity(3)):
+	@staticmethod
+	def gps_utc_offset(unix_seconds):
+		"""Number of leap seconds between GPS time and UTC at the given Unix time."""
+		offset = 0
+		for (y, m, d), leap in LEAP_SECONDS:
+			if unix_seconds >= calendar.timegm((y, m, d, 0, 0, 0)):
+				offset = leap
+		return offset
+
+	@staticmethod
+	def read_sbet_positions(sbet_filename, t_start, t_end):
+		"""Read the positions of an SBET file, with timestamps converted to microseconds since the Unix epoch (UTC).
+
+		SBET times are GPS seconds of week, which carry neither the GPS week number nor the GPS-UTC
+		leap second offset. Both are taken from t_start (microseconds since the Unix epoch, from the
+		MBES file), so the SBET must cover the same period as the MBES data.
+		Only the records spanning [t_start, t_end] (plus one on each side, for interpolation) are returned.
+		"""
+		data = SbetReader(sbet_filename).read()
+		if len(data) == 0:
+			return []
+
+		tow = np.array(data["time"], dtype=np.float64)
+
+		# Undo week rollovers inside the file (time of week dropping back to ~0)
+		rollovers = np.diff(tow) < -SECONDS_PER_WEEK / 2
+		tow[1:] += np.cumsum(rollovers) * SECONDS_PER_WEEK
+
+		# GPS week and leap seconds at the start of the MBES data
+		start_unix = t_start / 1e6
+		leap = MbesReader.gps_utc_offset(start_unix)
+		start_gps = start_unix - GPS_EPOCH_UNIX + leap
+		week = math.floor(start_gps / SECONDS_PER_WEEK)
+		start_tow = start_gps - week * SECONDS_PER_WEEK
+
+		# The SBET may have started in the previous week (or, unusually, the next one)
+		if tow[0] - start_tow > SECONDS_PER_WEEK / 2:
+			week -= 1
+		elif start_tow - tow[0] > SECONDS_PER_WEEK / 2:
+			week += 1
+
+		# Integer microseconds for the week start, so no precision is lost on large Unix timestamps
+		week_start_us = (GPS_EPOCH_UNIX + week * SECONDS_PER_WEEK - leap) * 1_000_000
+		timestamps = week_start_us + np.round(tow * 1e6).astype(np.int64)
+
+		order = np.argsort(timestamps, kind="stable")
+		timestamps = timestamps[order]
+		lat = data["lat"][order]
+		lon = data["lon"][order]
+		alt = data["alt"][order]
+
+		if timestamps[-1] < t_start or timestamps[0] > t_end:
+			sys.stderr.write(
+				f"SBET ({_iso(timestamps[0])} to {_iso(timestamps[-1])}) does not overlap "
+				f"the MBES data ({_iso(t_start)} to {_iso(t_end)})\n")
+			return []
+
+		# Keep the last record at or before t_start through the first record at or after t_end
+		first = max(np.searchsorted(timestamps, t_start, side="right") - 1, 0)
+		last = min(np.searchsorted(timestamps, t_end, side="left") + 1, len(timestamps))
+
+		return [
+			Position(int(timestamps[i]), float(lat[i]), float(lon[i]), float(alt[i]))
+			for i in range(first, last)
+		]
+
+	def read(self,filename, offset=None, boresight=np.identity(3), sbet_filename=None):
 		filename_components = os.path.splitext(filename)
 
 		reader = False;
@@ -30,7 +131,7 @@ class MbesReader:
 		elif ext =='.xtf':
 			reader = XtfReader()
 		elif ext =='.hsx':
-			reader = HsxReader(crs="EPSG:4326")
+			reader = HsxReader(crs="EPSG:2948")
 		else:
 			raise ValueError(f"Unknown file extension {filename_components[1]}\n")
 
@@ -40,6 +141,13 @@ class MbesReader:
 		sys.stderr.write(f"{len(reader.positions)} positions\n")
 		sys.stderr.write(f"{len(reader.attitudes)} attitudes\n")
 		sys.stderr.write(f"{len(reader.pings)} pings\n")
+
+		#If SBET is given, use that as a position source instead
+		if sbet_filename and reader.pings:
+			t_start = min(p.timestamp for p in reader.pings)
+			t_end = max(p.timestamp for p in reader.pings)
+			reader.positions = self.read_sbet_positions(sbet_filename, t_start, t_end)
+			sys.stderr.write(f"{len(reader.positions)} positions from SBET {sbet_filename}\n")
 
 		# Interpolate time-series
 		if not reader.positions or not reader.attitudes or not reader.pings:
@@ -108,12 +216,14 @@ class MbesReader:
 		return georeferenced_pings
 
 if __name__ == "__main__":
-	if len(sys.argv) != 2:
-		sys.stderr.write("Usage: MbesReader.py sonar_file\n")
-		sys.exit(1)
+	parser = argparse.ArgumentParser(description="Georeference a multibeam sonar file and print ECEF X Y Z")
+	parser.add_argument("sonar_file", help="sonar file (.kmall, .s7k, .all, .xtf, .hsx)")
+	parser.add_argument("--sbet", metavar="SBET_FILE", default=None,
+		help="SBET trajectory (GPS time of week) whose positions replace those of the sonar file")
+	args = parser.parse_args()
 
 	r = MbesReader()
-	pings = r.read(sys.argv[1])
+	pings = r.read(args.sonar_file, sbet_filename=args.sbet)
 
 	for p in pings:
 		print(f"{p[0]} {p[1]} {p[2]}")

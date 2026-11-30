@@ -23,6 +23,7 @@ DETECTION_REJECTED = 2
 
 class KmallReader(BaseReader):
 	def __init__(self):
+		super().__init__()
 		self.use_realtime_approximation = False #The MRZ datagram contains a position and XYZ estimate to be used in real-time.
 		self.include_extra_detections = False   #detectionType 1 (water-column targets etc.), not seabed
 		self.positions = []
