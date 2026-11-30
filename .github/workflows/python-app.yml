@@ -11,6 +11,7 @@ on:
 
 permissions:
   contents: read
+  code-quality: write   # required by actions/upload-code-coverage
 
 jobs:
   build:
@@ -18,9 +19,9 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
     - name: Set up Python 3.10
-      uses: actions/setup-python@v3
+      uses: actions/setup-python@v7
       with:
         python-version: "3.10"
     - name: Install dependencies
@@ -39,9 +40,9 @@ jobs:
         pytest test/tests_core.py --doctest-modules --junitxml=junit/test-results.xml --cov=com --cov-report=xml
 
     - name: Upload coverage report
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    uses: actions/upload-code-coverage@v1
-    with:
-      file: coverage.xml
-      language: Python
-      label: code-coverage/pytest
+      if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+      uses: actions/upload-code-coverage@v1
+      with:
+        file: coverage.xml
+        language: Python
+        label: code-coverage/pytest
