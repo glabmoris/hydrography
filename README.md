@@ -1,3 +1,5 @@
+[![Unit Tests](https://github.com/glabmoris/hydrography/actions/workflows/python-app.yml/badge.svg)](https://github.com/glabmoris/hydrography/actions/workflows/python-app.yml)
+
 # Hydrography library
 
 Library to process sonar data files into hydrographic data products
