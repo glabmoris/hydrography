@@ -33,10 +33,12 @@ KMALL files (Municipal Water Intake, Courtesy of [CIDCO](https://cidco.ca))
 
 
 <img width="2325" height="774" alt="Screenshot from 2026-11-25 15-24-50" src="https://github.com/user-attachments/assets/0373b46c-8014-4e09-94fa-1aa0f2153d59" />
+
 S7K files (Dredging Hole, Courtesy of [CIDCO](https://cidco.ca))
 
 
 <img width="2325" height="774" alt="Screenshot from 2026-11-25 15-48-38" src="https://github.com/user-attachments/assets/e7cca89c-7fa4-402a-915b-6675d40b7a61" />
+
 XTF files (Underwater Landslide, Courtesy of [CIDCO](https://cidco.ca))
 
 
@@ -44,7 +46,9 @@ XTF files (Underwater Landslide, Courtesy of [CIDCO](https://cidco.ca))
 The SidescanReader class provides decoding and georeferencing of many binary file types recorded by sidescan sonars from a large variety manufacturers. It provides a unified hardware abstraction interface to generate 2D GeoTIFF files.
 
 Examples:
+
 <img width="1435" height="685" alt="Screenshot from 2026-11-29 23-48-01" src="https://github.com/user-attachments/assets/4e9b7b7b-ae70-4470-bf05-3feae197bfc9" />
+
 XTF files (Rocky bottom, Courtesy of [CIDCO](https://cidco.ca))
 
 
