@@ -7,7 +7,7 @@ Library to process sonar data files into hydrographic data products
 # Usage
 
 ## Multibeam echosounders
-This module provides decoding and georeferencing of many binary file types recorded by sonars from a large variety manufacturers. It provides a unified hardware abstraction interface to handle various hydrographic data processing tasks. 
+The MbesReader class provides decoding and georeferencing of many binary file types recorded by sonars from a large variety manufacturers. It provides a unified hardware abstraction interface to generate 3D point clouds. 
 
 ### Examples
 Support for Kongsberg's KMALL,ALL, Reson S7K, HyPACK HSX, and Triton XTF binary file formats is provided through the MbesReader class. File type is automatically inferred from the file extension and processed with the appropriate parser.
@@ -23,7 +23,7 @@ for p in pings:
 Pings are georeferenced in the ECEF terrestrial frame using the WGS84 ellipsoid.
 
 #### Offsets and boresight angles
-Offsets can be provided to the 
+Offsets can be provided to the MbesReader using the offset and boresight parameters.
 
 Examples:
 
@@ -38,6 +38,14 @@ S7K files (Dredging Hole, Courtesy of [CIDCO](https://cidco.ca))
 
 <img width="2325" height="774" alt="Screenshot from 2026-11-25 15-48-38" src="https://github.com/user-attachments/assets/e7cca89c-7fa4-402a-915b-6675d40b7a61" />
 XTF files (Underwater Landslide, Courtesy of [CIDCO](https://cidco.ca))
+
+
+## Sidescan sonars
+The SidescanReader class provides decoding and georeferencing of many binary file types recorded by sidescan sonars from a large variety manufacturers. It provides a unified hardware abstraction interface to generate 2D GeoTIFF files.
+
+Examples:
+<img width="1435" height="685" alt="Screenshot from 2026-11-29 23-48-01" src="https://github.com/user-attachments/assets/4e9b7b7b-ae70-4470-bf05-3feae197bfc9" />
+XTF files (Rocky bottom, Courtesy of [CIDCO](https://cidco.ca))
 
 
 # Developers
