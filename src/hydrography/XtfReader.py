@@ -10,6 +10,7 @@ from hydrography.BaseReader import BaseReader
 from hydrography.Ping import Ping
 from hydrography.Attitude import Attitude
 from hydrography.Position import Position
+from hydrography.SideScanPing import SideScanPing
 
 # References are to the Triton Imaging "eXtended Triton Format (XTF) Rev. 41" (September 2016). XTF values are little
 # endian (2.5) with 1 byte packing (2.2.1). Reson 7125 bathymetry is stored as a raw 7027 record (appendix 1), whose
@@ -24,12 +25,16 @@ MAGIC_NUMBER      = 0xFACE
 MAGIC_BYTES       = struct.pack("<H", MAGIC_NUMBER)
 FILE_HEADER_BLOCK = 1024		# the file header grows in 1024 byte increments for more than six channels (2.4.1)
 NAV_UNITS_LATLONG = 3			# Table C: NavUnits, 0 = meters (projected), 3 = lat/long
-TYPE_BATHYMETRY   = 3			# Table D: TypeOfChannel
+TYPE_PORT         = 1			# Table D: TypeOfChannel (0 = sub-bottom)
+TYPE_STBD         = 2
+TYPE_BATHYMETRY   = 3
+GROUND_RANGE_CORRECTED = 2		# Table D: CorrectionFlags, 1 = slant range, 2 = ground range (corrected)
 
 FILE_HEADER        = struct.Struct("<BB8s8s16sH64s64sHHHBBHBBHf12s10si12f")	# Table C up to the CHANINFO array, 256 bytes
 CHANINFO           = struct.Struct("<BBHHHI16s11fHB53s")	# Table D, 128 bytes
 PACKET_HEADER      = struct.Struct("<HBBHHHI")			# common start of all packets: magic, type, subchannel, channels, reserved, size
 PING_HEADER        = struct.Struct("<HBBHHHIHBBBBBBHIIffI21fddHHBBBBffddHHHH10fIfIBBBBhhBIB6s")	# Table H, 256 bytes
+PING_CHAN_HEADER   = struct.Struct("<HHfffffHHHHHIHBBIHfBBfh4s")	# Table I (XTFPINGCHANHEADER), 64 bytes
 ATTITUDE           = struct.Struct("<HBBHHHIIIIIffffIfHBBBBBHB")	# Table E, 64 bytes
 NAVIGATION         = struct.Struct("<HB7sIHBBBBBIIIdddB6s")		# 3.1.18, 64 bytes
 POS_RAW_NAVIGATION = struct.Struct("<HBBHHHIHBBBBBHdddffffB")	# Table P, 64 bytes
@@ -81,6 +86,34 @@ BATHY_PING_HEADERS = {2, 19, 27, 28, 61, 62, 65, 66, 68, 69, 75, 78, 79}
 # Bathymetry whose payload is a vendor format not documented in the XTF document, reported when there are no pings
 UNDECODED_BATHY = {2, 5, 14, 16, 17, 18, 22, 25, 26, 27, 65, 68, 75}
 
+# Sonar sample types: Table D SampleFormat when it agrees with BytesPerSample (which sets the byte count, Table I
+# NumSamples), else BytesPerSample alone. Integers are read unsigned: sidescan samples are echo amplitudes, which an
+# unsigned read gives unchanged when they fit a signed type too, while a signed read would wrap 16-bit amplitudes above 32767.
+IBM_FLOAT = "ibm"
+SAMPLE_FORMATS = {1: IBM_FLOAT, 2: "<u4", 3: "<u2", 5: "<f4", 8: "u1"}
+SAMPLE_SIZES   = {1: "u1", 2: "<u2", 4: "<u4"}
+# Table I Weight is "mandatory for Edgetech digital sonars types 24, 35, 38": samples are scaled by 2^-Weight as in the
+# Edgetech JSF format. Its meaning for Kongsberg SAS (48) is not documented, so it is not applied there.
+EDGETECH_WEIGHTED_SONARS = {24, 35, 38}
+
+def sample_type(channel):
+	"""Sample type of a sonar channel (a numpy dtype string or IBM_FLOAT) and its size in bytes, or (None, 0)."""
+	by_format = SAMPLE_FORMATS.get(channel["SampleFormat"])
+	if by_format is not None:
+		size = 4 if by_format == IBM_FLOAT else np.dtype(by_format).itemsize
+		if size == channel["BytesPerSample"]:
+			return by_format, size
+	by_size = SAMPLE_SIZES.get(channel["BytesPerSample"])
+	return (by_size, channel["BytesPerSample"]) if by_size else (None, 0)
+
+def ibm_to_float(words):
+	"""4-byte IBM System/360 floats (SampleFormat 1), given as uint32, to float32: sign, base 16 exponent excess 64,
+	24 bit fraction."""
+	sign = np.where(words & 0x80000000, -1.0, 1.0)
+	exponent = ((words >> 24) & 0x7F).astype(np.int32) - 64
+	fraction = (words & 0x00FFFFFF) / 16777216.0
+	return (sign * fraction * np.power(16.0, exponent)).astype(np.float32)
+
 EPOCH = datetime.datetime(1970, 1, 1)
 DAY_MICROSECONDS = 86400000000
 
@@ -115,11 +148,26 @@ class XtfReader(BaseReader):
 	def __init__(self):
 		super().__init__()
 		self.include_extra_detections = False   #Reson 7027 multi-detect: lower priority detections in the same beam
+		self.read_sidescan = True               #decode sonar packet port/starboard samples into self.sidescan_data
 		self.positions = []
 		self.attitudes = []
 		self.pings     = []
+		self.sidescan_data = []                 #SideScanPing per port/starboard channel of each sonar ping
 		self.file_header = {}                   #parsed XTFFILEHEADER, e.g. file_header["NavUnits"]
 		self.channels = []                      #parsed CHANINFO structures
+
+	def sonar_channels(self):
+		"""The CHANINFOs of the sonar channels, which come before the bathymetry ones (2.3)."""
+		return self.channels[:self.file_header.get("NumberOfSonarChannels", 0)]
+
+	def get_sidescan_offset(self, channel):
+		"""Sonar position of a sidescan channel re. vessel reference point (VCS: x fwd, y stbd, z down), from its CHANINFO,
+		with (x, y, z) = (Y, X, Z) as in get_offset. None if the channel has no CHANINFO."""
+		sonar_channels = self.sonar_channels()
+		if not 0 <= channel < len(sonar_channels):
+			return None
+		info = sonar_channels[channel]
+		return np.array([info["OffsetY"], info["OffsetX"], info["OffsetZ"]])
 
 	def get_offset(self):
 		"""Bathymetry sonar position re. vessel reference point (VCS: x fwd, y stbd, z down), from the first bathymetry
@@ -169,7 +217,8 @@ class XtfReader(BaseReader):
 			 SampleFormat, ReservedArea2) = CHANINFO.unpack_from(buffer, FILE_HEADER.size + i * CHANINFO.size)
 			self.channels.append({
 				"TypeOfChannel": TypeOfChannel, "SubChannelNumber": SubChannelNumber, "ChannelName": text(ChannelName),
-				"BytesPerSample": BytesPerSample, "Frequency": Frequency, "OffsetX": OffsetX, "OffsetY": OffsetY, "OffsetZ": OffsetZ,
+				"CorrectionFlags": CorrectionFlags, "UniPolar": UniPolar, "BytesPerSample": BytesPerSample, "SampleFormat": SampleFormat,
+				"Frequency": Frequency, "OffsetX": OffsetX, "OffsetY": OffsetY, "OffsetZ": OffsetZ,
 				"OffsetYaw": OffsetYaw, "OffsetPitch": OffsetPitch, "OffsetRoll": OffsetRoll})
 
 		# Some writers count channels differently: if no packet starts where expected, look at the next 1024 blocks
@@ -184,6 +233,7 @@ class XtfReader(BaseReader):
 		self.positions = []
 		self.attitudes = []
 		self.pings     = []
+		self.sidescan_data = []
 
 		# Repeated problems are reported once, with a count, at the end
 		warnings = {}
@@ -290,7 +340,15 @@ class XtfReader(BaseReader):
 					if SensorPitch or SensorRoll or SensorHeading:
 						header_attitudes[bathy].setdefault(ping_epoch, (SensorRoll, SensorPitch, SensorHeading))
 
-					if HeaderType == HEADER_Q_MULTIBEAM:
+					if HeaderType == HEADER_SONAR:
+						if not self.read_sidescan:
+							continue
+						#0	XTFPINGHEADER followed by NumChansToFollow XTFPINGCHANHEADERs, each followed by its samples (2.4.2)
+						altitude = SensorPrimaryAltitude if SensorPrimaryAltitude > 0.0 else SensorAuxAltitude if SensorAuxAltitude > 0.0 else math.nan
+						self._read_sidescan(buffer, packet_start + PING_HEADER.size, packet_end, NumChansToFollow, ping_epoch, PingNumber,
+						                    full_sound_velocity(SoundVelocity), altitude, Layback if Layback > 0.0 else 0.0, warn)
+
+					elif HeaderType == HEADER_Q_MULTIBEAM:
 						#28	XTFBATHHEADER followed by NumChansToFollow XTFQPSMBEENTRY (3.1.16)
 						entries_start = packet_start + PING_HEADER.size
 						if entries_start + NumChansToFollow * Q_MULTIBEAM_ENTRY.size > packet_end:
@@ -424,6 +482,7 @@ class XtfReader(BaseReader):
 
 		self._make_positions(navigation, pos_raw, header_positions, nav_latlong, warn)
 		self._make_attitudes(attitude_packets, attitude_tagged, attitude_tags, pos_raw_attitude, header_attitudes, warn)
+		self._check_sidescan_sample_order()
 
 		for message, count in warnings.items():
 			sys.stderr.write(f"{message}" + (f" ({count}x)" if count > 1 else "") + "\n")
@@ -492,6 +551,80 @@ class XtfReader(BaseReader):
 
 				ping = Ping(epoch_microseconds,beamDescriptor,quality,signalStrength,surface_sound_speed,twoWayTravelTime_sec,txAngle_rad,rx_angle_sign * rxAngle_rad)
 				self.pings.append(ping)
+
+	def _read_sidescan(self, buffer, offset, packet_end, numChannels, ping_epoch, pingNumber, sound_speed, altitude, layback, warn):
+		"""The XTFPINGCHANHEADERs (Table I) and samples of a sonar packet, from offset (just after the ping header).
+		Port and starboard channels go into self.sidescan_data, sub-bottom channels are skipped."""
+		sonar_channels = self.sonar_channels()
+		for k in range(numChannels):
+			if offset + PING_CHAN_HEADER.size > packet_end:
+				warn("Sonar packet too short for its channel headers, remaining channels skipped")
+				return
+			(ChannelNumber, DownsampleMethod, SlantRange, GroundRange, TimeDelay, TimeDuration, SecondsPerPing, ProcessingFlags,
+			 Frequency, InitialGainCode, GainCode, BandWidth, ContactNumber, ContactClassification, ContactSubNumber, ContactType,
+			 NumSamples, MillivoltScale, ContactTimeOffTrack, ContactCloseNumber, Reserved2, FixedVSOP, Weight, ReservedSpace) = PING_CHAN_HEADER.unpack_from(buffer, offset)
+
+			# ChannelNumber indexes the sonar CHANINFOs (Table I); otherwise take the channels in the order of the packet
+			channel = ChannelNumber if ChannelNumber < len(sonar_channels) else k
+			if channel >= len(sonar_channels):
+				warn("Sonar channel without a CHANINFO in the file header, remaining channels skipped")
+				return
+			info = sonar_channels[channel]
+
+			# The sample size is needed to find the next channel header
+			sample_format, sample_size = sample_type(info)
+			if sample_format is None:
+				warn(f"Sonar channel with {info['BytesPerSample']} bytes per sample, remaining channels skipped")
+				return
+			data_start = offset + PING_CHAN_HEADER.size
+			offset = data_start + NumSamples * sample_size
+			if offset > packet_end:
+				warn("Sonar channel samples extend past the end of their packet, remaining channels skipped")
+				return
+
+			if info["TypeOfChannel"] not in (TYPE_PORT, TYPE_STBD) or NumSamples == 0:
+				continue
+			if not SlantRange > 0.0:
+				warn("Sidescan channel without a slant range, skipped")
+				continue
+
+			# Copied out of the mapped file, which is closed after reading
+			if sample_format == IBM_FLOAT:
+				samples = ibm_to_float(np.frombuffer(buffer, dtype="<u4", count=NumSamples, offset=data_start))
+			else:
+				samples = np.frombuffer(buffer, dtype=sample_format, count=NumSamples, offset=data_start).astype(np.float32)
+			if Weight and self.file_header["SonarType"] in EDGETECH_WEIGHTED_SONARS:
+				samples *= np.float32(2.0 ** -Weight)
+
+			side = -1 if info["TypeOfChannel"] == TYPE_PORT else 1
+			self.sidescan_data.append(SideScanPing(ping_epoch, pingNumber, channel, side, float(Frequency or info["Frequency"]),
+			                                       SlantRange, GroundRange, info["CorrectionFlags"] == GROUND_RANGE_CORRECTED,
+			                                       TimeDelay, sound_speed, altitude, layback, samples))
+
+	def _check_sidescan_sample_order(self):
+		"""Samples are taken as nearest range first. Section 2.3.1 says "for odd-numbered channels, the sample order is
+		reversed" (for the waterfall display), which writers read differently, so check the order against the data: the
+		water column before the first bottom return, at the altitude, is much weaker than the seabed just after it."""
+		votes = {}
+		for p in self.sidescan_data:
+			n = len(p.samples)
+			if p.is_ground_range or not p.altitude > 0.0:
+				continue
+			sound_speed = p.sound_speed if p.sound_speed > 0.0 else 1500.0
+			bottom = int((p.altitude - p.time_delay * sound_speed / 2) / p.slant_range * n)	# sample of the first bottom return
+			if bottom < 10 or 3 * bottom > n:
+				continue
+			water = int(0.8 * bottom)
+			contrast = lambda s: (float(s[:water].mean()) + 1e-6) / (float(s[bottom : 2 * bottom].mean()) + 1e-6)
+			near_first, far_first = contrast(p.samples), contrast(p.samples[::-1])
+			votes[p.channel] = votes.get(p.channel, 0) + (near_first < far_first) - (near_first > far_first)
+
+		for channel, vote in sorted(votes.items()):
+			if vote < 0:
+				sys.stderr.write(f"Sonar channel {channel} has its samples farthest range first: reversing them\n")
+				for p in self.sidescan_data:
+					if p.channel == channel:
+						p.samples = p.samples[::-1].copy()
 
 	def _make_positions(self, navigation, pos_raw, header_positions, nav_latlong, warn):
 		# One source only, so positions from two systems never get interleaved: source time-stamped navigation first,
