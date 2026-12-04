@@ -10,3 +10,4 @@ class Ping:
 	two_way_travel_time: float
 	tilt_angle: float
 	beam_angle: float
+	transducer_depth: float = 0.0  # m below the water line, as the sound velocity profile depths
