@@ -209,6 +209,38 @@ def xtf_file(channels, nav_offset=(0.0, 0.0, 0.0), navigation=()):
 		data += XTF_NAVIGATION.pack(0xFACE, 42, b"", XTF_NAVIGATION.size, 2024, 1, 15, 12, 0, 0, 0, epoch_s, 0, latitude, longitude, 0.0, 0, b"")
 	return data
 
+XTF_PING_HEADER = struct.Struct("<HBBHHHIHBBBBBBHIIffI21fddHHBBBBffddHHHH10fIfIBBBBhhBIB6s")	# XTFPINGHEADER, 256 bytes
+XTF_PING_HEADER_FIELDS = (
+	"MagicNumber", "HeaderType", "SubChannelNumber", "NumChansToFollow", "Reserved1a", "Reserved1b", "NumBytesThisRecord",
+	"Year", "Month", "Day", "Hour", "Minute", "Second", "HSeconds", "JulianDay", "EventNumber", "PingNumber",
+	"SoundVelocity", "OceanTide", "Reserved2", "ConductivityFreq", "TemperatureFreq", "PressureFreq", "PressureTemp",
+	"Conductivity", "WaterTemperature", "Pressure", "ComputedSoundVelocity", "MagX", "MagY", "MagZ",
+	"AuxVal1", "AuxVal2", "AuxVal3", "AuxVal4", "AuxVal5", "AuxVal6", "SpeedLog", "Turbidity", "ShipSpeed", "ShipGyro",
+	"ShipYcoordinate", "ShipXcoordinate", "ShipAltitude", "ShipDepth",
+	"FixTimeHour", "FixTimeMinute", "FixTimeSecond", "FixTimeHsecond", "SensorSpeed", "KP",
+	"SensorYcoordinate", "SensorXcoordinate", "SonarStatus", "RangeToFish", "BearingToFish", "CableOut",
+	"Layback", "CableTension", "SensorDepth", "SensorPrimaryAltitude", "SensorAuxAltitude",
+	"SensorPitch", "SensorRoll", "SensorHeading", "Heave", "Yaw", "AttitudeTimeTag", "DOT", "NavFixMilliseconds",
+	"ComputerClockHour", "ComputerClockMinute", "ComputerClockSecond", "ComputerClockHsec",
+	"FishPositionDeltaX", "FishPositionDeltaY", "FishPositionErrorCode", "OptionalOffset", "CableOutHundredths", "ReservedSpace2")
+XTF_PING_CHAN_HEADER = struct.Struct("<HHfffffHHHHHIHBBIHfBBfh4s")	# XTFPINGCHANHEADER, 64 bytes
+
+def xtf_sidescan_ping(second, latitude, longitude, heading, num_channels=2, num_samples=100):
+	"""Sonar packet (type 0): a ping header with the sensor position (degrees) and heading, then for each channel a
+	channel header and its 16-bit samples, 50 m of slant range at 10 m altitude."""
+	fields = dict.fromkeys(XTF_PING_HEADER_FIELDS, 0)
+	fields.update(MagicNumber=0xFACE, NumChansToFollow=num_channels,
+	              NumBytesThisRecord=XTF_PING_HEADER.size + num_channels * (XTF_PING_CHAN_HEADER.size + 2 * num_samples),
+	              Year=2024, Month=1, Day=15, Hour=12, Second=second, PingNumber=second, SoundVelocity=750.0,
+	              SensorYcoordinate=latitude, SensorXcoordinate=longitude, SensorPrimaryAltitude=10.0,
+	              SensorHeading=heading, ReservedSpace2=b"")
+	data = XTF_PING_HEADER.pack(*(fields[name] for name in XTF_PING_HEADER_FIELDS))
+	for channel in range(num_channels):
+		data += XTF_PING_CHAN_HEADER.pack(channel, 0, 50.0, 0.0, 0.0, 0.0, 0.0, 0, 400, 0, 0, 0, 0, 0, 0, 0, num_samples,
+		                                  0, 0.0, 0, 0, 0.0, 0, b"")
+		data += struct.pack(f"<{num_samples}H", *([100] * num_samples))
+	return data
+
 # HSX (HYPACK "HSX Format", version 7). Devices: 0 = GPS, 1 = MRU, 2 = gyro, 3 = multibeam.
 HSX_SURVEY = """POS 0 60.000 304800.00 5300000.00
 POS 0 62.000 304800.00 5300000.00
@@ -637,39 +669,74 @@ class DataFileOffsetTest(OffsetTestCase):
 # MbesReader
 # ---------------------------------------------------------------------------------------------------------------------
 class MbesReaderOffsetTest(OffsetTestCase):
-	"""The offset MbesReader georeferences with: the installation parameters, unless given."""
+	"""The offset MbesReader georeferences with: the one given to read() when there is one, otherwise the one in the
+	file's installation parameters (zeros when it has none). Checked for every file format."""
 
-	def check_installation_offset(self, path):
-		(reader_class, expected) = EXPECTED_FILE_OFFSETS[path]
+	GIVEN = (1.25, -2.5, 0.75)	# differs from the installation offset of every file
+
+	def hsx(self):
+		return self.write("survey.hsx", hsx_file(HsxReaderOffsetTest.OFFSETS))
+
+	def check_installation_offset(self, path, expected):
+		"""expected: the offset in the file's installation parameters, None if it has none."""
 		points, offsets = georeference(path)
 		self.assertTrue(points, "no soundings georeferenced")
 		self.assertEqual(len(offsets), 1, f"several offsets used: {offsets}")
 		self.assertOffset(next(iter(offsets)), np.zeros(3) if expected is None else expected, "offset used by MbesReader")
 
+	def check_given_offset(self, path, offset=GIVEN):
+		points, offsets = georeference(path, offset=offset)
+		self.assertTrue(points, "no soundings georeferenced")
+		self.assertEqual(offsets, {tuple(float(v) for v in offset)}, "the offset given to MbesReader.read() was not used")
+
+	# No offset given: the file's
 	def test_installation_offset_kmall(self):
-		self.check_installation_offset(KMALL_FILE)
+		self.check_installation_offset(KMALL_FILE, EXPECTED_FILE_OFFSETS[KMALL_FILE][1])
 
 	def test_installation_offset_all(self):
-		self.check_installation_offset(ALL_FILE)
+		self.check_installation_offset(ALL_FILE, EXPECTED_FILE_OFFSETS[ALL_FILE][1])
 
 	def test_installation_offset_s7k(self):
-		self.check_installation_offset(S7K_DENEB)
+		self.check_installation_offset(S7K_DENEB, EXPECTED_FILE_OFFSETS[S7K_DENEB][1])
 
 	def test_installation_offset_s7k_without_installation(self):
-		self.check_installation_offset(S7K_SEABAT)
+		self.check_installation_offset(S7K_SEABAT, EXPECTED_FILE_OFFSETS[S7K_SEABAT][1])
 
 	def test_installation_offset_xtf(self):
-		self.check_installation_offset(XTF_MBES)
+		self.check_installation_offset(XTF_MBES, EXPECTED_FILE_OFFSETS[XTF_MBES][1])
 
-	def test_given_offset_overrides_installation(self):
-		points, offsets = georeference(KMALL_FILE, offset=np.array([1.0, -2.0, 0.5]))
-		self.assertTrue(points)
-		self.assertEqual(offsets, {(1.0, -2.0, 0.5)}, "the offset argument of MbesReader.read() was not used")
+	def test_installation_offset_hsx(self):
+		self.check_installation_offset(self.hsx(), [5.0, 0.1, 7.5])	# sonar head 1 minus antenna (HsxReaderOffsetTest)
 
-	def test_given_zero_offset_overrides_installation(self):
-		points, offsets = georeference(KMALL_FILE, offset=np.zeros(3))
-		self.assertTrue(points)
-		self.assertEqual(offsets, {(0.0, 0.0, 0.0)}, "the offset argument of MbesReader.read() was not used")
+	# Offset given: it, whatever the file has
+	def test_given_offset_kmall(self):
+		self.check_given_offset(KMALL_FILE)
+
+	def test_given_offset_all(self):
+		self.check_given_offset(ALL_FILE)
+
+	def test_given_offset_s7k(self):
+		self.check_given_offset(S7K_DENEB)
+
+	def test_given_offset_s7k_without_installation(self):
+		self.check_given_offset(S7K_SEABAT)
+
+	def test_given_offset_xtf(self):
+		self.check_given_offset(XTF_MBES)
+
+	def test_given_offset_hsx(self):
+		self.check_given_offset(self.hsx())
+
+	def test_given_offset_as_list(self):
+		self.check_given_offset(KMALL_FILE, list(self.GIVEN))
+
+	def test_given_zero_offset(self):
+		self.check_given_offset(KMALL_FILE, np.zeros(3))
+
+	def test_malformed_offset_rejected(self):
+		for bad in ([1.0, 2.0], [1.0, 2.0, 3.0, 4.0], [[1.0], [2.0], [3.0]], [1.0, float("nan"), 0.0]):
+			with self.subTest(offset=bad), self.assertRaises(ValueError), quiet():
+				MbesReader().read(KMALL_FILE, offset=bad)
 
 	@unittest.expectedFailure	# Georeferencing.compute_ecef: "#TODO: handle boresight"
 	def test_boresight_is_applied(self):
@@ -762,13 +829,40 @@ class SideScanReaderOffsetTest(OffsetTestCase):
 		for offset in offsets:
 			self.assertOffset(offset, [1.0, -2.0, 0.5])
 
-	def test_channel_offsets_from_installation(self):
-		channel_offsets = {0: np.array([1.0, -2.0, 0.5]), 1: np.array([1.0, 2.0, 0.5])}
-		with mock.patch.object(XtfReader, "get_sidescan_offset", lambda reader, channel: channel_offsets.get(channel)):
-			pings, offsets = self.read_sidescan()
-		self.assertEqual({g.ping.channel for g in pings}, {0, 1})
-		for g, offset in zip(pings, offsets):
-			self.assertOffset(offset, channel_offsets[g.ping.channel], f"channel {g.ping.channel}")
+	# A stationary vessel heading 30 degrees, whose port and starboard sonars have different CHANINFO offsets
+	LATITUDE, LONGITUDE, HEADING = 47.5, -70.5, 30.0
+	CHANNELS = [(XTF_PORT, (-1.0, -5.0, 2.0)), (XTF_STBD, (1.5, -5.0, 2.0))]	# OffsetX starboard, OffsetY forward, OffsetZ down
+	CHANNEL_OFFSETS = {0: [-5.0, -1.0, 2.0], 1: [-5.0, 1.5, 2.0]}				# the same in the VCS
+
+	def sidescan_file(self):
+		pings = b"".join(xtf_sidescan_ping(second, self.LATITUDE, self.LONGITUDE, self.HEADING) for second in range(5))
+		return self.write("sidescan.xtf", xtf_file(self.CHANNELS) + pings)
+
+	def sonar_displacements(self, **kwargs):
+		"""(channel, metres north and east of the vessel) of each ping georeferenced by SideScanReader.read()."""
+		with quiet():
+			georeferenced = SideScanReader().read(self.sidescan_file(), **kwargs)
+		self.assertEqual(sorted(g.ping.channel for g in georeferenced), [0] * 5 + [1] * 5, "pings georeferenced")
+		vessel = Position(0, math.radians(self.LATITUDE), math.radians(self.LONGITUDE), 0.0)
+		return [(g.ping.channel, north_east(vessel, g.latitude, g.longitude)) for g in georeferenced]
+
+	def test_channel_offsets_from_file(self):
+		attitude = vessel_to_ned(0.0, 0.0, math.radians(self.HEADING))
+		for channel, moved in self.sonar_displacements():
+			np.testing.assert_allclose(moved, (attitude @ self.CHANNEL_OFFSETS[channel])[:2], atol=1e-3,
+			                           err_msg=f"channel {channel}: north, east of the vessel, with its CHANINFO offset")
+
+	def test_given_offset_overrides_file(self):
+		attitude = vessel_to_ned(0.0, 0.0, math.radians(self.HEADING))
+		for channel, moved in self.sonar_displacements(offset=[1.0, -2.0, 0.5]):
+			np.testing.assert_allclose(moved, (attitude @ [1.0, -2.0, 0.5])[:2], atol=1e-3,
+			                           err_msg=f"channel {channel}: north, east of the vessel, with the given offset")
+
+	def test_malformed_offset_rejected(self):
+		path = self.sidescan_file()
+		for bad in ([1.0, 2.0], [[1.0], [2.0], [3.0]], [1.0, float("nan"), 0.0]):
+			with self.subTest(offset=bad), self.assertRaises(ValueError), quiet():
+				SideScanReader().read(path, offset=bad)
 
 
 if __name__ == "__main__":
