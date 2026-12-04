@@ -22,6 +22,21 @@ for p in pings:
 ```
 Pings are georeferenced in the ECEF terrestrial frame using the WGS84 ellipsoid.
 
+#### Sound velocity profiles
+Soundings are ray traced through a sound velocity profile given to the MbesReader constructor. Each ping uses the cast nearest in time. Without one, a constant 1500 m/s profile from 0 to 12000 m is used.
+
+```python
+svp = SoundVelocityProfile()
+svp.read("profile.svp")	# CARIS SVP version 2
+
+r = MbesReader(svp)
+pings = r.read(filename)
+```
+
+From the command line:
+
+`python3 -m hydrography.MbesReader --svp profile.svp sonar_file > points.xyz`
+
 #### Offsets and boresight angles
 Offsets can be provided to the MbesReader using the offset and boresight parameters.
 

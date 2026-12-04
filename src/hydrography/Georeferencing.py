@@ -1,3 +1,5 @@
+import bisect
+import dataclasses
 import math
 import numpy as np
 from hydrography.Position import Position
@@ -70,7 +72,7 @@ class Georeferencing:
 	def layer_index_for_depth(depths, depth):
 		"""Index of the svp layer that contains depth: 0 above the first sample, k + 1 between samples k and k + 1, and
 		len(depths) below the last sample (SoundVelocityProfile::getLayerIndexForDepth in MBES-lib)."""
-		return int(np.searchsorted(depths, depth, side="right"))
+		return bisect.bisect_right(depths, depth)
 
 	@staticmethod
 	def launch_vector_parameters(d: Ping, boresight: np.array, imu_2_ned: np.array):
@@ -80,8 +82,8 @@ class Georeferencing:
 		sx = math.sin(d.tilt_angle)
 		sy = math.sin(d.beam_angle)
 		sz = math.sqrt(max(0.0, 1.0 - sx*sx - sy*sy))
-		launch_vector_sonar = np.array([sx, sy, sz])
-		launch_vector_sonar = launch_vector_sonar / np.linalg.norm(launch_vector_sonar)
+		norm = math.sqrt(sx*sx + sy*sy + sz*sz)
+		launch_vector_sonar = np.array([sx / norm, sy / norm, sz / norm])
 
 		# convert to the navigation frame, where the ray tracing occurs
 		launch_vector_nav = np.matmul(imu_2_ned, np.matmul(boresight, launch_vector_sonar))
@@ -103,21 +105,19 @@ class Georeferencing:
 		sound speed goes linearly to that sample's; between samples, linearly from one to the next. Each layer is
 		crossed in a straight line (constant sound speed) or along an arc (constant gradient). When half of
 		d.two_way_travel_time ends inside a layer, or below the deepest sample, the rest of the ray is a straight line
-		at the sound speed of the top of that layer (of the transducer, below the deepest sample).
+		at the sound speed of the top of that layer (of the transducer, below the deepest sample). Unlike
+		Raytracing.hpp, this holds for the layer below the transducer too: a ray that ends in it goes on at the sound
+		speed at the transducer, not at that of the first sample below it, so that a profile that does not reach the
+		sounding (e.g. MbesReader.default_svp()) does not override the surface sound speed.
 
 		svp: the sound velocity profile, depths increasing. Its first and last samples bound the layers; there is no
 		extrapolation. Rays that turn back are not modelled: a ray that cannot enter a layer (Snell's law would need
-		cos(beta) > 1) goes on as a straight line at the sound speed of the top of that layer, or gives NaN if that
-		is the layer below the transducer."""
-		values = svp.get_values()
-		depths = values["depth"].to_numpy(dtype=float)
-		speeds = values["sound_speed"].to_numpy(dtype=float)
+		cos(beta) > 1) goes on as a straight line at the sound speed of the top of that layer."""
+		depths, speeds, gradient = svp.get_samples()
 		if len(depths) == 0:
 			raise ValueError("Can't raytrace through an empty sound velocity profile")
 		if not d.surface_sound_speed > 0:
 			raise ValueError(f"Can't raytrace without the sound speed at the transducer: {d.surface_sound_speed}")
-		with np.errstate(divide="ignore", invalid="ignore"):
-			gradient = np.diff(speeds) / np.diff(depths)
 
 		sin_az, cos_az, beta0 = Georeferencing.launch_vector_parameters(d, boresight, imu_2_ned)
 
@@ -135,6 +135,7 @@ class Georeferencing:
 		snell_constant = math.cos(beta0) / d.surface_sound_speed
 		svp_cutoff_index = Georeferencing.layer_index_for_depth(depths, d.transducer_depth)
 		svp_size = len(depths)
+		c_layer_top = d.surface_sound_speed		# sound speed at the top of the layer the ray has reached
 
 		if svp_cutoff_index < svp_size:
 			# transducer depth is within the svp bounds: ray tracing in the first layer, from the sound speed at the
@@ -153,6 +154,7 @@ class Georeferencing:
 				cumulative_ray_x += current_layer_delta_r
 				cumulative_ray_z += current_layer_delta_z
 				cumulative_raytrace_time += current_layer_raytrace_time
+				c_layer_top = speeds[svp_cutoff_index]
 		# else: the transducer is below the deepest svp sample: last layer ray tracing after the loop
 
 		current_layer_index = svp_cutoff_index
@@ -171,15 +173,14 @@ class Georeferencing:
 				cumulative_ray_x += current_layer_delta_r
 				cumulative_ray_z += current_layer_delta_z
 				cumulative_raytrace_time += current_layer_raytrace_time
+				c_layer_top = speeds[current_layer_index]
 			else:
 				break	# this layer's travel time overshoots the one way travel time
 
-		# Last layer propagation
-		if svp_cutoff_index < svp_size:
-			c_last_layer = speeds[current_layer_index]
-		else:
-			# the transducer is deeper than the last svp sample
-			c_last_layer = d.surface_sound_speed
+		# Last layer propagation, at the sound speed at the top of the layer reached: of the transducer if the ray ends
+		# in the layer below it (Raytracing.hpp uses the sound speed of the bottom of that layer), or if it is deeper
+		# than the last svp sample
+		c_last_layer = c_layer_top
 
 		last_layer_travel_time = one_way_travel_time - cumulative_raytrace_time
 		dzf, dxf = Georeferencing.last_layer_propagation(last_layer_travel_time, c_last_layer, snell_constant)
@@ -200,7 +201,8 @@ class Georeferencing:
 		])
 
 	# Computes the position of a sonar sounding in the ECEF frame. With a sound velocity profile (svp), the beam is ray
-	# traced through it (raytrace()); without one (None or False), it is a straight line at the surface sound speed.
+	# traced through it (raytrace()), from the profile's sound speed at the transducer if the ping has no surface sound
+	# speed; without one (None or False), it is a straight line at the surface sound speed (1500 m/s if none).
 	@staticmethod
 	def compute_ecef(p: Position, a: Attitude,d: Ping, svp: SoundVelocityProfileSection, offset: np.array, boresight: np.array):
 		# Compute frame conversion matrix between local (NED) and terrestrial (ECEF) frames
@@ -218,6 +220,11 @@ class Georeferencing:
 		]);
 
 		if svp:
+			if not d.surface_sound_speed > 0:
+				# No sound speed at the transducer: the profile's, at the transducer depth
+				depths, speeds, _ = svp.get_samples()
+				d = dataclasses.replace(d, surface_sound_speed=float(np.interp(d.transducer_depth, depths, speeds)))
+
 			# Sum the position, offset and ray traced ping in the same frame (ECEF)
 			ping_ned = Georeferencing.raytrace(d, svp, boresight, imu_2_ned)
 			offset_ned = np.matmul(imu_2_ned, np.array([offset[0],offset[1],offset[2]]))

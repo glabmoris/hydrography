@@ -1,6 +1,7 @@
 import os
 import sys
 import math
+import bisect
 import calendar
 import argparse
 from datetime import datetime, timezone
@@ -18,6 +19,11 @@ from hydrography.SbetReader import SbetReader
 from hydrography.Position import Position
 from hydrography.Interpolator import Interpolator, InterpolationError
 from hydrography.Georeferencing import Georeferencing
+from hydrography.SoundVelocityProfile import SoundVelocityProfile, SoundVelocityProfileSection
+
+# Sound velocity profile used without one: constant sound speed, down to the deepest ocean depths
+DEFAULT_SVP_DEPTHS = (0.0, 12000.0)	# m
+DEFAULT_SVP_SOUND_SPEED = 1500.0		# m/s
 
 GPS_EPOCH_UNIX = 315964800	# 1980-01-06T00:00:00Z in Unix seconds
 SECONDS_PER_WEEK = 604800
@@ -48,6 +54,55 @@ def _iso(timestamp_us):
 	return datetime.fromtimestamp(timestamp_us / 1e6, timezone.utc).isoformat()
 
 class MbesReader:
+
+	def __init__(self, svp=None):
+		"""svp: SoundVelocityProfile through which read() ray traces the soundings; each ping uses its cast nearest in
+		time (the only one, if it has one). Without one, a constant 1500 m/s profile from 0 to 12000 m (default_svp())."""
+		self.svp = svp
+
+	@property
+	def svp(self):
+		"""The SoundVelocityProfile through which read() ray traces the soundings."""
+		return self._svp
+
+	@svp.setter
+	def svp(self, svp):
+		if svp is None:
+			svp = MbesReader.default_svp()
+		casts = svp.get_sections()
+		if not casts:
+			raise ValueError("The sound velocity profile has no cast")
+		for cast in casts:
+			if len(cast.get_values()) == 0:
+				raise ValueError(f"The sound velocity profile cast of {cast.get_timestamp()} has no sample")
+		self._svp = svp
+
+		# Casts with a time, sorted by time (microseconds since the Unix epoch, UTC), for svp_cast()
+		timed = sorted((calendar.timegm(cast.get_timestamp().timetuple()) * 1_000_000, i) for i, cast in enumerate(casts) if cast.get_timestamp() is not None)
+		self._cast_times = [t for t, _ in timed]
+		self._timed_casts = [casts[i] for _, i in timed]
+
+	@staticmethod
+	def default_svp():
+		"""Sound velocity profile used without one: a single cast, with a constant sound speed of 1500 m/s from 0 to
+		12000 m deep."""
+		cast = SoundVelocityProfileSection(None, math.nan, math.nan)
+		for depth in DEFAULT_SVP_DEPTHS:
+			cast.add(depth, DEFAULT_SVP_SOUND_SPEED)
+		svp = SoundVelocityProfile()
+		svp.name = f"constant {DEFAULT_SVP_SOUND_SPEED:g} m/s"
+		svp.sections.append(cast)
+		return svp
+
+	def svp_cast(self, timestamp):
+		"""The cast of self.svp to ray trace a ping at timestamp (microseconds since the Unix epoch) through: the one
+		nearest in time (cast times are UTC; the earlier one when two are as near), or the first cast if none has a time."""
+		casts = self._svp.get_sections()
+		if len(casts) == 1 or not self._cast_times:
+			return casts[0]
+		i = bisect.bisect_left(self._cast_times, timestamp)
+		nearest = min((j for j in (i - 1, i) if 0 <= j < len(self._cast_times)), key=lambda j: abs(self._cast_times[j] - timestamp))
+		return self._timed_casts[nearest]
 
 	@staticmethod
 	def gps_utc_offset(unix_seconds):
@@ -126,11 +181,12 @@ class MbesReader:
 		return checked
 
 	def read(self,filename, offset=None, boresight=np.identity(3), sbet_filename=None):
-		"""Read a multibeam file and georeference its soundings, as ECEF X Y Z.
+		"""Read a multibeam file and georeference its soundings, as ECEF X Y Z. The soundings are ray traced through the
+		sound velocity profile given to the constructor (self.svp).
 
 		offset: sonar position re. the positions (x forward, y starboard, z down, metres). When given, it is used.
 		Otherwise the offset in the file's installation parameters is used (reader.get_offset()), or zeros if it has none.
-		boresight: rotation of the sonar re. the vessel frame (not applied yet).
+		boresight: rotation of the sonar re. the vessel frame, applied to the beams.
 		sbet_filename: SBET trajectory whose positions replace those of the file."""
 		offset = self.checked_offset(offset)
 		filename_components = os.path.splitext(filename)
@@ -179,6 +235,7 @@ class MbesReader:
 		offset = np.zeros(3) if offset is None else np.asarray(offset, dtype=float)
 
 		sys.stderr.write(f"Offset (x forward, y starboard, z down): {offset}\n")
+		sys.stderr.write(f"Sound velocity profile: {self.svp.name.strip()} ({len(self.svp.get_sections())} casts)\n")
 
 		reader.positions.sort(key=lambda x: x.timestamp)
 		reader.attitudes.sort(key=lambda x: x.timestamp)
@@ -225,22 +282,32 @@ class MbesReader:
 				sys.stderr.write(f"Skipping sounding {ping.id} at {t}: {e}\n")
 				continue
 
-			#svp = self.svp_strategy.choose_svp(interpolated_position, ping)
-			svp = False #TODO
+			svp = self.svp_cast(t)
 			georeferenced_pings.append(Georeferencing.compute_ecef(interpolated_position, interpolated_attitude,ping, svp, offset, boresight))
 
 		# return XYZ data
 		return georeferenced_pings
 
-if __name__ == "__main__":
+def main(argv=None):
 	parser = argparse.ArgumentParser(description="Georeference a multibeam sonar file and print ECEF X Y Z")
 	parser.add_argument("sonar_file", help="sonar file (.kmall, .s7k, .all, .xtf, .hsx)")
 	parser.add_argument("--sbet", metavar="SBET_FILE", default=None,
 		help="SBET trajectory (GPS time of week) whose positions replace those of the sonar file")
-	args = parser.parse_args()
+	parser.add_argument("--svp", metavar="SVP_FILE", default=None,
+		help="sound velocity profile (CARIS SVP version 2) to ray trace the soundings through; each ping uses the cast "
+		     "nearest in time. Default: a constant 1500 m/s from 0 to 12000 m")
+	args = parser.parse_args(argv)
 
-	r = MbesReader()
+	svp = None
+	if args.svp:
+		svp = SoundVelocityProfile()
+		svp.read(args.svp)
+
+	r = MbesReader(svp)
 	pings = r.read(args.sonar_file, sbet_filename=args.sbet)
 
 	for p in pings:
 		print(f"{p[0]} {p[1]} {p[2]}")
+
+if __name__ == "__main__":
+	main()
