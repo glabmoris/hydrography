@@ -1,6 +1,6 @@
 import unittest
 from hydrography.core import MbesReader
-from hydrography.core import SideScanReader
+from hydrography.SideScanReader import SideScanReader
 
 class TestMbesReader(unittest.TestCase):
 
