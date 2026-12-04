@@ -115,7 +115,24 @@ class MbesReader:
 			for i in range(first, last)
 		]
 
+	@staticmethod
+	def checked_offset(offset):
+		"""An offset given to read(): None, or 3 finite values (x forward, y starboard, z down, metres) as a float array."""
+		if offset is None:
+			return None
+		checked = np.asarray(offset, dtype=float)
+		if checked.shape != (3,) or not np.isfinite(checked).all():
+			raise ValueError(f"offset must be 3 finite values (x forward, y starboard, z down), not {offset!r}")
+		return checked
+
 	def read(self,filename, offset=None, boresight=np.identity(3), sbet_filename=None):
+		"""Read a multibeam file and georeference its soundings, as ECEF X Y Z.
+
+		offset: sonar position re. the positions (x forward, y starboard, z down, metres). When given, it is used.
+		Otherwise the offset in the file's installation parameters is used (reader.get_offset()), or zeros if it has none.
+		boresight: rotation of the sonar re. the vessel frame (not applied yet).
+		sbet_filename: SBET trajectory whose positions replace those of the file."""
+		offset = self.checked_offset(offset)
 		filename_components = os.path.splitext(filename)
 
 		reader = False;
