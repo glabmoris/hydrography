@@ -37,6 +37,22 @@ From the command line:
 
 `python3 -m hydrography.MbesReader --svp profile.svp sonar_file > points.xyz`
 
+#### SBET trajectories
+The positions recorded in the sonar file can be replaced by those of an SBET (Smoothed Best Estimate of Trajectory) file, such as a post-processed trajectory from Applanix POSPac. Only the SBET's positions (latitude, longitude, ellipsoidal height) are used; the attitude still comes from the sonar file.
+
+SBET times are GPS seconds of week: the GPS week and the GPS-UTC leap seconds are taken from the sonar file, so the SBET must cover the same period as the sonar data.
+
+```python
+r = MbesReader()
+pings = r.read(filename, sbet_filename="sbet_trajectory.out")
+```
+
+From the command line:
+
+`python3 -m hydrography.MbesReader --sbet sbet_trajectory.out sonar_file > points.xyz`
+
+SBET positions are those of the point the trajectory was processed for, often the IMU or the vessel reference point. For .all and .hsx files, and XTF files with navigation packets, the default sonar offset is relative to the position antenna: give the sonar offset relative to the SBET's point with the offset parameter.
+
 #### Offsets and boresight angles
 Offsets can be provided to the MbesReader using the offset and boresight parameters.
 
