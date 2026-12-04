@@ -150,6 +150,13 @@ class AllReader(BaseReader):
 		rx = self._installation_xyz("S2")
 		return np.array([tx[0], rx[1], rx[2]])
 
+	def get_offset(self):
+		"""Sonar position re. the positions (VCS), which Georeferencing adds to them after rotating it by the attitude.
+		P datagram positions are those of the active positioning system's antenna, so this is the sonar lever arm minus
+		the antenna lever arm. None without installation parameters."""
+		self.offset = self.lever_arm() - self.position_lever_arm() if self.installation else None
+		return self.offset
+
 	def position_lever_arm(self):
 		"""Active position system (APS) location re. vessel reference point (VCS), from the installation datagram.
 		Unlike KMALL #SPO positions, which are referred to the vessel reference point, .all positions are those of the
