@@ -59,6 +59,6 @@ To build the package, run the `python -m build` command from the top level direc
 
 ## Testing
 To test the package, run the following command from the top level directory:
-`python3 -m unittest tests/test_core.py` 
+`python3 -m unittest discover tests`
 
 Test data files are contained in the /tests/data/ folder
