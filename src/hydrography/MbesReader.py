@@ -155,11 +155,11 @@ class MbesReader:
 			sys.stderr.write("Not enough data to georeference\n")
 			return []
 
-		# Sonar offset re. reference point: use the installation parameters unless given explicitly
-		offset = reader.get_offset()
+		# Sonar offset re. the positions: use the installation parameters unless given explicitly
+		if offset is None:
+			offset = reader.get_offset()
 
-		if reader.get_offset() is None:
-			offset = np.zeros(3)
+		offset = np.zeros(3) if offset is None else np.asarray(offset, dtype=float)
 
 		sys.stderr.write(f"Offset (x forward, y starboard, z down): {offset}\n")
 

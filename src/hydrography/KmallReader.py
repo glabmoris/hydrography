@@ -33,11 +33,10 @@ class KmallReader(BaseReader):
 
 	def get_offset(self):
 		"""Sonar position re. vessel reference point (VCS: x fwd, y stbd, z down), from #IIP.
-		Along-track from the TX array, across-track and vertical from the RX array (Mills cross)."""
+		Along-track from the TX array, across-track and vertical from the RX array (Mills cross). None without them."""
 		tx = self.installation.get("TRAI_TX1")
 		rx = self.installation.get("TRAI_RX1")
-		if tx and rx:
-			self.offset = np.array([float(tx["X"]), float(rx["Y"]), float(rx["Z"])])
+		self.offset = np.array([float(tx["X"]), float(rx["Y"]), float(rx["Z"])]) if tx and rx else None
 		return self.offset
 
 	def read(self,filename):

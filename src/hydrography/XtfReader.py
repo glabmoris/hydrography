@@ -155,6 +155,7 @@ class XtfReader(BaseReader):
 		self.sidescan_data = []                 #SideScanPing per port/starboard channel of each sonar ping
 		self.file_header = {}                   #parsed XTFFILEHEADER, e.g. file_header["NavUnits"]
 		self.channels = []                      #parsed CHANINFO structures
+		self.positions_from_navigation = False  #positions are from navigation packets (42, 107), at the navigation system
 
 	def sonar_channels(self):
 		"""The CHANINFOs of the sonar channels, which come before the bathymetry ones (2.3)."""
@@ -170,11 +171,17 @@ class XtfReader(BaseReader):
 		return np.array([info["OffsetY"], info["OffsetX"], info["OffsetZ"]])
 
 	def get_offset(self):
-		"""Bathymetry sonar position re. vessel reference point (VCS: x fwd, y stbd, z down), from the first bathymetry
-		CHANINFO. XTF offsets have X to starboard, Y forward and Z down (Table D), so (x, y, z) = (Y, X, Z)."""
+		"""Bathymetry sonar position re. the positions (VCS: x fwd, y stbd, z down), from the first bathymetry CHANINFO.
+		XTF offsets have X to starboard, Y forward and Z down (Table D), so (x, y, z) = (Y, X, Z). When the positions are
+		from navigation packets, which are at the navigation system, its lever arm (NavOffset) is subtracted.
+		None without a bathymetry channel."""
+		self.offset = None
 		for channel in self.channels:
 			if channel["TypeOfChannel"] == TYPE_BATHYMETRY:
 				self.offset = np.array([channel["OffsetY"], channel["OffsetX"], channel["OffsetZ"]])
+				if self.positions_from_navigation:
+					self.offset = self.offset - self.position_lever_arm()
+				break
 		return self.offset
 
 	def position_lever_arm(self):
@@ -234,6 +241,7 @@ class XtfReader(BaseReader):
 		self.attitudes = []
 		self.pings     = []
 		self.sidescan_data = []
+		self.positions_from_navigation = False
 
 		# Repeated problems are reported once, with a count, at the end
 		warnings = {}
@@ -630,6 +638,7 @@ class XtfReader(BaseReader):
 		# One source only, so positions from two systems never get interleaved: source time-stamped navigation first,
 		# then POS raw navigation, then the most recent fix copied into the ping headers
 		samples = navigation or pos_raw
+		self.positions_from_navigation = bool(samples)
 		if not samples:
 			header = header_positions[True] or header_positions[False]
 			if header and not nav_latlong:
