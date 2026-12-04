@@ -296,7 +296,15 @@ def main(argv=None):
 	parser.add_argument("--svp", metavar="SVP_FILE", default=None,
 		help="sound velocity profile (CARIS SVP version 2) to ray trace the soundings through; each ping uses the cast "
 		     "nearest in time. Default: a constant 1500 m/s from 0 to 12000 m")
+	parser.add_argument("--offset", type=float, nargs=3, metavar=("X", "Y", "Z"), default=None,
+		help="sonar position re. the positions, in metres: x forward, y starboard, z down. Default: from the "
+		     "installation parameters in the sonar file")
 	args = parser.parse_args(argv)
+
+	try:
+		offset = MbesReader.checked_offset(args.offset)
+	except ValueError as e:
+		parser.error(str(e))
 
 	svp = None
 	if args.svp:
@@ -304,7 +312,7 @@ def main(argv=None):
 		svp.read(args.svp)
 
 	r = MbesReader(svp)
-	pings = r.read(args.sonar_file, sbet_filename=args.sbet)
+	pings = r.read(args.sonar_file, offset=offset, sbet_filename=args.sbet)
 
 	for p in pings:
 		print(f"{p[0]} {p[1]} {p[2]}")

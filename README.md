@@ -51,10 +51,31 @@ From the command line:
 
 `python3 -m hydrography.MbesReader --sbet sbet_trajectory.out sonar_file > points.xyz`
 
-SBET positions are those of the point the trajectory was processed for, often the IMU or the vessel reference point. For .all and .hsx files, and XTF files with navigation packets, the default sonar offset is relative to the position antenna: give the sonar offset relative to the SBET's point with the offset parameter.
+SBET positions are those of the point the trajectory was processed for, often the IMU or the vessel reference point. For .all and .hsx files, and XTF files with navigation packets, the default sonar offset is relative to the position antenna: give the sonar offset relative to the SBET's point with the offset parameter, or with `--offset` (see [Offsets and boresight angles](#offsets-and-boresight-angles)):
+
+`python3 -m hydrography.MbesReader --sbet sbet_trajectory.out --offset 1.20 -0.35 2.10 sonar_file > points.xyz`
 
 #### Offsets and boresight angles
-Offsets can be provided to the MbesReader using the offset and boresight parameters.
+The offset is the position of the sonar relative to the positions, in metres: x forward, y starboard, z down. By default it comes from the installation parameters recorded in the sonar file, or is zero if there are none:
+
+| Format | Default offset |
+|--------|----------------|
+| .kmall | sonar lever arm: TX array along-track, RX array across-track and vertical |
+| .s7k | sonar lever arm, from record 7030 (or 1020) |
+| .all | sonar lever arm minus that of the active position system's antenna |
+| .hsx | sonar head lever arm minus that of the antenna (OF2 records) |
+| .xtf | bathymetry channel offset, minus the navigation antenna's when the positions are from navigation packets |
+
+An offset given to `read()`, or with `--offset` on the command line, is used instead. The boresight is the rotation of the sonar relative to the vessel frame, as a 3x3 matrix applied to the beams; it can only be given in Python.
+
+```python
+r = MbesReader()
+pings = r.read(filename, offset=[1.20, -0.35, 2.10], boresight=np.identity(3))
+```
+
+From the command line:
+
+`python3 -m hydrography.MbesReader --offset 1.20 -0.35 2.10 sonar_file > points.xyz`
 
 Examples:
 

@@ -38,7 +38,7 @@ from hydrography.Attitude import Attitude
 from hydrography.Position import Position
 from hydrography.Ping import Ping
 from hydrography.Georeferencing import Georeferencing
-from hydrography.MbesReader import MbesReader
+from hydrography.MbesReader import MbesReader, main
 from hydrography.SideScanReader import SideScanReader
 from hydrography.KmallReader import KmallReader
 from hydrography.S7kReader import S7kReader
@@ -863,6 +863,47 @@ class SideScanReaderOffsetTest(OffsetTestCase):
 		for bad in ([1.0, 2.0], [[1.0], [2.0], [3.0]], [1.0, float("nan"), 0.0]):
 			with self.subTest(offset=bad), self.assertRaises(ValueError), quiet():
 				SideScanReader().read(path, offset=bad)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Command line
+# ---------------------------------------------------------------------------------------------------------------------
+class CommandLineOffsetTest(OffsetTestCase):
+	"""python -m hydrography.MbesReader --offset X Y Z sonar_file"""
+
+	def offset_given(self, argv):
+		"""The offset main(argv) gives MbesReader.read()."""
+		with mock.patch.object(MbesReader, "read", autospec=True, return_value=[]) as read, contextlib.redirect_stdout(io.StringIO()):
+			main(argv)
+		self.assertEqual(read.call_args.args[1], "survey.kmall")
+		return read.call_args.kwargs["offset"]
+
+	def test_offset_option(self):
+		self.assertOffset(self.offset_given(["--offset", "1.25", "-2.5", "0.75", "survey.kmall"]), [1.25, -2.5, 0.75])
+
+	def test_negative_values(self):
+		self.assertOffset(self.offset_given(["--offset", "-1.2", "-0.35", "-2.1", "survey.kmall"]), [-1.2, -0.35, -2.1])
+
+	def test_offset_option_after_file(self):
+		self.assertOffset(self.offset_given(["survey.kmall", "--offset", "0", "0.5", "3"]), [0.0, 0.5, 3.0])
+
+	def test_without_offset_option(self):
+		self.assertIsNone(self.offset_given(["survey.kmall"]))
+
+	def test_malformed_offset_option(self):
+		for argv in (["--offset", "1", "nan", "2", "survey.kmall"], ["--offset", "1", "2", "survey.kmall"], ["--offset", "1", "inf", "2", "survey.kmall"]):
+			with self.subTest(argv=argv), self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+				main(argv)
+
+	def test_printed_points(self):
+		# Not mocked: the points printed are those of MbesReader.read() with the offset
+		with contextlib.redirect_stdout(io.StringIO()) as out, quiet():
+			main(["--offset", "1.25", "-2.5", "0.75", KMALL_FILE])
+		printed = np.array([[float(v) for v in line.split()] for line in out.getvalue().splitlines()])
+		points, offsets = georeference(KMALL_FILE, offset=[1.25, -2.5, 0.75])
+		self.assertEqual(offsets, {(1.25, -2.5, 0.75)})
+		self.assertGreater(len(printed), 1000)
+		np.testing.assert_array_equal(printed, np.array(points))
 
 
 if __name__ == "__main__":
