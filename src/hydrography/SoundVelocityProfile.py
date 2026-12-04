@@ -1,4 +1,5 @@
 import math
+import numpy as np
 import pandas as pd
 import re
 from datetime import datetime
@@ -9,9 +10,22 @@ class SoundVelocityProfileSection:
 		self.latitude  = latitude
 		self.timestamp = timestamp
 		self.values = pd.DataFrame(columns=["depth","sound_speed"])
+		self._samples = None
 
 	def get_values(self):
 		return self.values
+
+	def get_samples(self):
+		"""(depths, sound speeds, gradients) as lists of floats: the samples in their order, and the sound speed
+		gradient (1/s) between each sample and the next. Computed once, until add() is called again: to change the
+		samples, use add() rather than the values DataFrame."""
+		if self._samples is None:
+			depths = self.values["depth"].to_numpy(dtype=float)
+			speeds = self.values["sound_speed"].to_numpy(dtype=float)
+			with np.errstate(divide="ignore", invalid="ignore"):
+				gradients = np.diff(speeds) / np.diff(depths)
+			self._samples = (depths.tolist(), speeds.tolist(), gradients.tolist())
+		return self._samples
 
 	def get_position(self):
 		return (self.longitude,self.latitude)
@@ -21,6 +35,7 @@ class SoundVelocityProfileSection:
 
 	def add(self,depth,sound_speed):
 		self.values.loc[len(self.values)] = [depth,sound_speed]
+		self._samples = None
 
 class SoundVelocityProfile:
 	def __init__(self):
@@ -41,7 +56,7 @@ class SoundVelocityProfile:
 					if not line.startswith("[SVP_VERSION_2]"):
 						raise Exception("Unsupported SVP file version: only version 2 is supported")
 				elif line_count == 1:
-					name=line
+					self.name = line.strip()
 				else:
 					tokens = line.split()
 

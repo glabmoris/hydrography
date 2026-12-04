@@ -738,8 +738,8 @@ class MbesReaderOffsetTest(OffsetTestCase):
 			with self.subTest(offset=bad), self.assertRaises(ValueError), quiet():
 				MbesReader().read(KMALL_FILE, offset=bad)
 
-	@unittest.expectedFailure	# Georeferencing.compute_ecef: "#TODO: handle boresight"
 	def test_boresight_is_applied(self):
+		# MbesReader ray traces the beams, which applies the boresight to them (Georeferencing.raytrace())
 		yaw_90 = np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
 		reference, _ = georeference(KMALL_FILE)
 		rotated, _ = georeference(KMALL_FILE, boresight=yaw_90)

@@ -287,6 +287,15 @@ class RaytraceIndependentTest(unittest.TestCase):
 				np.testing.assert_allclose(Georeferencing.raytrace(d, svp, self.BORESIGHT, self.ATTITUDE),
 				                           1500.0 * 0.05 * launch_vector(d, self.BORESIGHT, self.ATTITUDE), rtol=0.0, atol=1e-9)
 
+	def test_ray_ending_in_layer_below_transducer(self):
+		# The travel time ends above the first sample (10 m): a straight ray at the sound speed at the transducer, not
+		# at that of the first sample (Raytracing.hpp uses 1550 m/s here)
+		d = ping(1500.0, 0.004, 30.0, transducer_depth=1.0)
+		(_, _, beta0) = Georeferencing.launch_vector_parameters(d, IDENTITY, IDENTITY)
+		distance = 1500.0 * 0.004
+		np.testing.assert_allclose(Georeferencing.raytrace(d, profile((10.0, 1550.0), (20.0, 1550.0)), IDENTITY, IDENTITY),
+		                           [0.0, distance * math.cos(beta0), distance * math.sin(beta0)], rtol=0.0, atol=1e-9)
+
 	def test_without_surface_sound_speed(self):
 		with self.assertRaises(ValueError):
 			Georeferencing.raytrace(ping(0.0, 0.05, 10.0), profile(*self.SVP), IDENTITY, IDENTITY)
