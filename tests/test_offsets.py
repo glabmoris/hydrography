@@ -39,7 +39,7 @@ from hydrography.Position import Position
 from hydrography.Ping import Ping
 from hydrography.Georeferencing import Georeferencing
 from hydrography.MbesReader import MbesReader, main
-from hydrography.SideScanReader import SideScanReader
+from hydrography.SideScanReader import SideScanReader, main as sidescan_main
 from hydrography.KmallReader import KmallReader
 from hydrography.S7kReader import S7kReader
 from hydrography.AllReader import AllReader
@@ -240,6 +240,16 @@ def xtf_sidescan_ping(second, latitude, longitude, heading, num_channels=2, num_
 		                                  0, 0.0, 0, 0, 0.0, 0, b"")
 		data += struct.pack(f"<{num_samples}H", *([100] * num_samples))
 	return data
+
+# A stationary vessel heading 30 degrees, whose port and starboard sonars have different CHANINFO offsets
+SIDESCAN_LATITUDE, SIDESCAN_LONGITUDE, SIDESCAN_HEADING = 47.5, -70.5, 30.0
+SIDESCAN_CHANNELS = [(XTF_PORT, (-1.0, -5.0, 2.0)), (XTF_STBD, (1.5, -5.0, 2.0))]	# OffsetX starboard, OffsetY forward, OffsetZ down
+SIDESCAN_CHANNEL_OFFSETS = {0: [-5.0, -1.0, 2.0], 1: [-5.0, 1.5, 2.0]}				# the same in the VCS
+
+def xtf_sidescan_file():
+	"""An XTF file of five pings of that vessel."""
+	pings = b"".join(xtf_sidescan_ping(second, SIDESCAN_LATITUDE, SIDESCAN_LONGITUDE, SIDESCAN_HEADING) for second in range(5))
+	return xtf_file(SIDESCAN_CHANNELS) + pings
 
 # HSX (HYPACK "HSX Format", version 7). Devices: 0 = GPS, 1 = MRU, 2 = gyro, 3 = multibeam.
 HSX_SURVEY = """POS 0 60.000 304800.00 5300000.00
@@ -829,31 +839,25 @@ class SideScanReaderOffsetTest(OffsetTestCase):
 		for offset in offsets:
 			self.assertOffset(offset, [1.0, -2.0, 0.5])
 
-	# A stationary vessel heading 30 degrees, whose port and starboard sonars have different CHANINFO offsets
-	LATITUDE, LONGITUDE, HEADING = 47.5, -70.5, 30.0
-	CHANNELS = [(XTF_PORT, (-1.0, -5.0, 2.0)), (XTF_STBD, (1.5, -5.0, 2.0))]	# OffsetX starboard, OffsetY forward, OffsetZ down
-	CHANNEL_OFFSETS = {0: [-5.0, -1.0, 2.0], 1: [-5.0, 1.5, 2.0]}				# the same in the VCS
-
 	def sidescan_file(self):
-		pings = b"".join(xtf_sidescan_ping(second, self.LATITUDE, self.LONGITUDE, self.HEADING) for second in range(5))
-		return self.write("sidescan.xtf", xtf_file(self.CHANNELS) + pings)
+		return self.write("sidescan.xtf", xtf_sidescan_file())
 
 	def sonar_displacements(self, **kwargs):
 		"""(channel, metres north and east of the vessel) of each ping georeferenced by SideScanReader.read()."""
 		with quiet():
 			georeferenced = SideScanReader().read(self.sidescan_file(), **kwargs)
 		self.assertEqual(sorted(g.ping.channel for g in georeferenced), [0] * 5 + [1] * 5, "pings georeferenced")
-		vessel = Position(0, math.radians(self.LATITUDE), math.radians(self.LONGITUDE), 0.0)
+		vessel = Position(0, math.radians(SIDESCAN_LATITUDE), math.radians(SIDESCAN_LONGITUDE), 0.0)
 		return [(g.ping.channel, north_east(vessel, g.latitude, g.longitude)) for g in georeferenced]
 
 	def test_channel_offsets_from_file(self):
-		attitude = vessel_to_ned(0.0, 0.0, math.radians(self.HEADING))
+		attitude = vessel_to_ned(0.0, 0.0, math.radians(SIDESCAN_HEADING))
 		for channel, moved in self.sonar_displacements():
-			np.testing.assert_allclose(moved, (attitude @ self.CHANNEL_OFFSETS[channel])[:2], atol=1e-3,
+			np.testing.assert_allclose(moved, (attitude @ SIDESCAN_CHANNEL_OFFSETS[channel])[:2], atol=1e-3,
 			                           err_msg=f"channel {channel}: north, east of the vessel, with its CHANINFO offset")
 
 	def test_given_offset_overrides_file(self):
-		attitude = vessel_to_ned(0.0, 0.0, math.radians(self.HEADING))
+		attitude = vessel_to_ned(0.0, 0.0, math.radians(SIDESCAN_HEADING))
 		for channel, moved in self.sonar_displacements(offset=[1.0, -2.0, 0.5]):
 			np.testing.assert_allclose(moved, (attitude @ [1.0, -2.0, 0.5])[:2], atol=1e-3,
 			                           err_msg=f"channel {channel}: north, east of the vessel, with the given offset")
@@ -904,6 +908,60 @@ class CommandLineOffsetTest(OffsetTestCase):
 		self.assertEqual(offsets, {(1.25, -2.5, 0.75)})
 		self.assertGreater(len(printed), 1000)
 		np.testing.assert_array_equal(printed, np.array(points))
+
+
+class SideScanCommandLineOffsetTest(OffsetTestCase):
+	"""python -m hydrography.SideScanReader --offset X Y Z sonar_file [tiff_file]"""
+
+	def read_call(self, argv):
+		"""The call sidescan_main(argv) makes to SideScanReader.read()."""
+		with mock.patch.object(SideScanReader, "read", autospec=True, return_value=[]) as read:
+			sidescan_main(argv)
+		self.assertEqual(read.call_args.args[1], "survey.xtf")
+		return read.call_args
+
+	def test_offset_option(self):
+		self.assertOffset(self.read_call(["--offset", "-5", "0", "2", "survey.xtf"]).kwargs["offset"], [-5.0, 0.0, 2.0])
+
+	def test_offset_option_after_files(self):
+		self.assertOffset(self.read_call(["survey.xtf", "mosaic.tif", "--offset", "1.25", "-2.5", "0.75"]).kwargs["offset"], [1.25, -2.5, 0.75])
+
+	def test_with_other_options(self):
+		call = self.read_call(["--channels", "0", "1", "--offset", "1", "2", "3", "--no-layback", "survey.xtf"])
+		self.assertOffset(call.kwargs["offset"], [1.0, 2.0, 3.0])
+		self.assertEqual(call.kwargs["channels"], [0, 1])
+		self.assertFalse(call.kwargs["apply_layback"])
+
+	def test_without_offset_option(self):
+		self.assertIsNone(self.read_call(["survey.xtf"]).kwargs["offset"])
+
+	def test_malformed_offset_option(self):
+		for argv in (["--offset", "1", "nan", "2", "survey.xtf"], ["--offset", "1", "2", "survey.xtf"], ["--offset", "1", "inf", "2", "survey.xtf"]):
+			with self.subTest(argv=argv), self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+				sidescan_main(argv)
+
+	def test_mosaicked_pings(self):
+		# Not mocked: the pings mosaicked are those SideScanReader.read() places with the offset, not the file's
+		path = self.write("sidescan.xtf", xtf_sidescan_file())
+		tiff = os.path.join(self._tmp.name, "mosaic.tif")
+		with mock.patch.object(SideScanReader, "write_geotiff", autospec=True) as write, quiet():
+			sidescan_main(["--offset", "1.0", "-2.0", "0.5", path, tiff])
+		(_, mosaicked, written_to) = write.call_args.args
+		self.assertEqual(written_to, tiff)
+		with quiet():
+			given = SideScanReader().read(path, offset=[1.0, -2.0, 0.5])
+			default = SideScanReader().read(path)
+		located = lambda pings: [(g.ping.channel, g.latitude, g.longitude) for g in pings]
+		self.assertEqual(len(mosaicked), 10)
+		self.assertEqual(located(mosaicked), located(given))
+		self.assertNotEqual(located(mosaicked), located(default))
+
+	def test_writes_mosaic(self):
+		path = self.write("sidescan.xtf", xtf_sidescan_file())
+		tiff = os.path.join(self._tmp.name, "mosaic.tif")
+		with quiet():
+			sidescan_main(["--offset", "1.0", "-2.0", "0.5", "--resolution", "0.5", path, tiff])
+		self.assertGreater(os.path.getsize(tiff), 0)
 
 
 if __name__ == "__main__":

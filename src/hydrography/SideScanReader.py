@@ -338,7 +338,7 @@ class SideScanReader:
 		                 f"{100.0 * filled.mean():.0f}% with data, written to {tiff_filename}\n")
 		return resolution
 
-if __name__ == "__main__":
+def main(argv=None):
 	parser = argparse.ArgumentParser(description="Georeference a sidescan sonar file into a GeoTIFF mosaic in EPSG:4326")
 	parser.add_argument("sonar_file", help="sidescan sonar file (.xtf)")
 	parser.add_argument("tiff_file", nargs="?", default=None, help="output GeoTIFF (default: the sonar file name with .tif)")
@@ -350,10 +350,21 @@ if __name__ == "__main__":
 		help="SBET trajectory (GPS time of week) whose positions replace those of the sonar file")
 	parser.add_argument("--no-layback", action="store_true",
 		help="do not move the sonar behind the positions by the recorded layback (positions already of the towfish)")
-	args = parser.parse_args()
+	parser.add_argument("--offset", type=float, nargs=3, metavar=("X", "Y", "Z"), default=None,
+		help="sonar position re. the positions, in metres: x forward, y starboard, z down, for every channel. "
+		     "Default: each channel's, from the installation parameters in the sonar file")
+	args = parser.parse_args(argv)
+
+	try:
+		offset = MbesReader.checked_offset(args.offset)
+	except ValueError as e:
+		parser.error(str(e))
 
 	r = SideScanReader()
-	pings = r.read(args.sonar_file, channels=args.channels, sbet_filename=args.sbet, apply_layback=not args.no_layback)
+	pings = r.read(args.sonar_file, channels=args.channels, offset=offset, sbet_filename=args.sbet, apply_layback=not args.no_layback)
 
 	if pings:
 		r.write_geotiff(pings, args.tiff_file or os.path.splitext(args.sonar_file)[0] + ".tif", resolution=args.resolution)
+
+if __name__ == "__main__":
+	main()

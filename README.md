@@ -97,6 +97,24 @@ XTF files (Underwater Landslide, Courtesy of [CIDCO](https://cidco.ca))
 ## Sidescan sonars
 The SidescanReader class provides decoding and georeferencing of many binary file types recorded by sidescan sonars from a large variety manufacturers. It provides a unified hardware abstraction interface to generate 2D GeoTIFF files.
 
+From the command line, a GeoTIFF mosaic of an XTF file:
+
+`python3 -m hydrography.SideScanReader sonar_file.xtf mosaic.tif`
+
+#### Offsets
+The offset is the position of the sonar relative to the positions, in metres: x forward, y starboard, z down. By default, each channel's comes from the XTF file's channel information (CHANINFO), or is zero if there is none. An offset given to `read()`, or with `--offset` on the command line, is used for every channel instead. The towfish layback recorded with each ping is applied too, unless `--no-layback` is given.
+
+```python
+r = SideScanReader()
+pings = r.read(filename, offset=[-5.0, 0.0, 2.0])
+```
+
+From the command line, alone or with the positions of an SBET file (see [SBET trajectories](#sbet-trajectories)):
+
+`python3 -m hydrography.SideScanReader --offset -5.0 0.0 2.0 sonar_file.xtf mosaic.tif`
+
+`python3 -m hydrography.SideScanReader --sbet sbet_trajectory.out --offset -5.0 0.0 2.0 sonar_file.xtf mosaic.tif`
+
 Examples:
 
 <img width="1435" height="685" alt="Screenshot from 2026-11-29 23-48-01" src="https://github.com/user-attachments/assets/4e9b7b7b-ae70-4470-bf05-3feae197bfc9" />
