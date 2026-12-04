@@ -102,9 +102,11 @@ class SideScanReader:
 
 		channels: the sonar channels to use. By default the first port and the first starboard channel, which for a dual
 		frequency XTF sidescan is the low frequency pair; mixing frequencies in one mosaic would mix their amplitudes.
-		offset: sonar position re. the reference point (x forward, y starboard, z down), else the installation parameters.
+		offset: sonar position re. the reference point (x forward, y starboard, z down). When given, it is used for every
+		channel; otherwise each channel's offset in the file's installation parameters, or zeros if it has none.
 		apply_layback: put the sonar behind the reference point by the layback recorded with each ping; turn it off when
 		the file positions are already those of the towfish."""
+		offset = MbesReader.checked_offset(offset)
 		filename_components = os.path.splitext(filename)
 
 		ext = filename_components[1].lower()
